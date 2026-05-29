@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Song Scrubber</title>
+<style>
+  :root {
+    --bg: #0e1116; --panel: #171c24; --panel2: #1f2630; --line: #2a3240;
+    --text: #e6edf3; --muted: #8b97a7; --accent: #4f8cff; --bleep: #ffb020;
+    --backmask: #b56bff; --danger: #ff5d5d; --ok: #36d399;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, "Segoe UI", sans-serif;
+    background: var(--bg); color: var(--text); }
+  header { padding: 18px 24px; border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; gap: 12px; }
+  header h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  header .sub { color: var(--muted); font-size: 13px; }
+  main { max-width: 980px; margin: 0 auto; padding: 24px; }
+  .panel { background: var(--panel); border: 1px solid var(--line);
+    border-radius: 12px; padding: 18px; margin-bottom: 18px; }
+  #drop { border: 2px dashed var(--line); border-radius: 12px; padding: 48px;
+    text-align: center; color: var(--muted); cursor: pointer; transition: .15s; }
+  #drop.hover { border-color: var(--accent); color: var(--text);
+    background: var(--panel2); }
+  button { background: var(--accent); color: white; border: none;
+    border-radius: 8px; padding: 8px 14px; font-size: 14px; cursor: pointer; }
+  button.secondary { background: var(--panel2); border: 1px solid var(--line);
+    color: var(--text); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .spacer { flex: 1; }
+  label.field { font-size: 13px; color: var(--muted); display: flex;
+    align-items: center; gap: 6px; }
+  select, input[type=text] { background: var(--panel2); border: 1px solid var(--line);
+    color: var(--text); border-radius: 6px; padding: 6px 8px; font-size: 13px; }
+  #waveform { margin: 8px 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; text-transform: uppercase; }
+  tr.disabled { opacity: .4; }
+  .ts { font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
+  .word { font-weight: 600; }
+  .ctx { color: var(--muted); font-size: 12px; }
+  .pill { font-size: 11px; padding: 2px 7px; border-radius: 99px; }
+  .pill.bleep { background: rgba(255,176,32,.15); color: var(--bleep); }
+  .pill.backmask { background: rgba(181,107,255,.15); color: var(--backmask); }
+  .switch { width: 38px; height: 22px; border-radius: 99px; background: var(--line);
+    position: relative; cursor: pointer; transition: .15s; flex: none; }
+  .switch.on { background: var(--ok); }
+  .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 18px;
+    height: 18px; border-radius: 50%; background: white; transition: .15s; }
+  .switch.on::after { left: 18px; }
+  .hidden { display: none; }
+  #status { font-size: 13px; color: var(--muted); min-height: 18px; }
+  .bar { height: 6px; background: var(--panel2); border-radius: 99px; overflow: hidden; }
+  .bar > div { height: 100%; background: var(--accent); width: 0; transition: .2s; }
+  .tag { font-size: 12px; color: var(--muted); }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { background: var(--panel2); border: 1px solid var(--line); border-radius: 99px;
+    padding: 3px 10px; font-size: 12px; display: flex; align-items: center; gap: 6px; }
+  .chip button { background: none; border: none; color: var(--danger); padding: 0;
+    font-size: 14px; line-height: 1; }
+</style>
+<script src="https://unpkg.com/wavesurfer.js@7"></script>
+<script type="module">
+import RegionsPlugin from "https://unpkg.com/wavesurfer.js@7/dist/plugins/regions.esm.js";
+window.RegionsPlugin = RegionsPlugin;
+</script>
+</head>
+<body>
+<header>
+  <h1>🎵 Song Scrubber</h1>
+  <span class="sub">drop a song · detect explicit words · bleep or backmask · export</span>
+</header>
+<main>
+  <!-- Upload -->
+  <div class="panel" id="uploadPanel">
+    <div id="drop">
+      <div style="font-size:32px">⬆️</div>
+      <div><strong>Drag an MP3 here</strong> or click to choose a file</div>
+      <div class="tag">mp3 · wav · m4a · flac</div>
+    </div>
+    <input type="file" id="file" class="hidden" accept=".mp3,.wav,.m4a,.flac" />
+  </div>
+
+  <!-- Settings -->
+  <div class="panel hidden" id="settingsPanel">
+    <div class="row">
+      <strong id="fileName"></strong><span class="tag" id="fileMeta"></span>
+      <div class="spacer"></div>
+      <label class="field">Default mode
+        <select id="defaultMode">
+          <option value="bleep">Bleep</option>
+          <option value="backmask">Backmask</option>
+        </select>
+      </label>
+      <label class="field"><input type="checkbox" id="fuzzy" /> Fuzzy match</label>
+      <button id="scanBtn">Scan for words</button>
+    </div>
+    <div style="margin-top:14px">
+      <div class="tag" style="margin-bottom:6px">Custom words (added to the built-in list)</div>
+      <div class="row">
+        <input type="text" id="customInput" placeholder="add a word + Enter" />
+        <div class="chips" id="customChips"></div>
+      </div>
+    </div>
+    <div style="margin-top:14px">
+      <div class="bar"><div id="progressBar"></div></div>
+      <div id="status"></div>
+    </div>
+  </div>
+
+  <!-- Results -->
+  <div class="panel hidden" id="resultsPanel">
+    <div id="waveform"></div>
+    <div class="tag" style="margin:4px 0 8px">💡 Tip: drag across an empty part of the waveform to add a censor region whisper missed.</div>
+    <div class="row" style="margin:10px 0">
+      <button class="secondary" id="playBtn">▶ Play</button>
+      <span class="tag" id="hitSummary"></span>
+      <div class="spacer"></div>
+      <label class="field">Export bitrate
+        <select id="bitrate">
+          <option value="128k">128k</option>
+          <option value="192k" selected>192k</option>
+          <option value="320k">320k</option>
+        </select>
+      </label>
+      <button id="exportBtn">⬇ Export MP3</button>
+    </div>
+    <table>
+      <thead><tr><th>On</th><th>Time</th><th>Word</th><th>Context</th><th>Mode</th><th></th></tr></thead>
+      <tbody id="hitRows"></tbody>
+    </table>
+  </div>
+</main>
+
+<script type="module">
+const $ = (id) => document.getElementById(id);
+const API = "";  // same origin
+let state = { session: null, hits: [], peaks: [], duration: 0, ws: null };
+
+// ---- helpers ----
+const fmt = (s) => {
+  const m = Math.floor(s / 60), sec = (s % 60).toFixed(1).padStart(4, "0");
+  return `${m}:${sec}`;
+};
+const modeOf = (h) => h.mode || $("defaultMode").value;
+const colorOf = (m) => (m === "backmask" ? "rgba(181,107,255,.35)" : "rgba(255,176,32,.35)");
+
+async function jpost(path, body) {
+  const r = await fetch(API + path, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
+  return r.json();
+}
+
+// ---- upload ----
+const drop = $("drop");
+drop.onclick = () => $("file").click();
+["dragover", "dragenter"].forEach((e) =>
+  drop.addEventListener(e, (ev) => { ev.preventDefault(); drop.classList.add("hover"); }));
+["dragleave", "drop"].forEach((e) =>
+  drop.addEventListener(e, () => drop.classList.remove("hover")));
+drop.addEventListener("drop", (ev) => { ev.preventDefault();
+  if (ev.dataTransfer.files[0]) handleFile(ev.dataTransfer.files[0]); });
+$("file").onchange = (e) => e.target.files[0] && handleFile(e.target.files[0]);
+
+async function handleFile(file) {
+  setStatus(`Uploading ${file.name}…`);
+  const fd = new FormData(); fd.append("file", file);
+  const r = await fetch(API + "/api/upload", { method: "POST", body: fd });
+  if (!r.ok) { setStatus("Upload failed."); return; }
+  const data = await r.json();
+  state.session = data.session_id;
+  state.peaks = data.peaks; state.duration = data.duration;
+  $("fileName").textContent = data.filename;
+  $("fileMeta").textContent = `· ${fmt(data.duration)}`;
+  $("settingsPanel").classList.remove("hidden");
+  $("uploadPanel").classList.add("hidden");
+  setStatus("Ready. Adjust settings, then scan.");
+  await loadCustom();
+}
+
+// ---- custom words ----
+async function loadCustom() {
+  const r = await fetch(API + "/api/wordlist");
+  const data = await r.json();
+  renderChips(data.custom);
+}
+function renderChips(words) {
+  $("customChips").innerHTML = words.map((w) =>
+    `<span class="chip">${w}<button data-w="${w}">×</button></span>`).join("");
+  $("customChips").querySelectorAll("button").forEach((b) =>
+    b.onclick = async () => {
+      await jpost("/api/wordlist", { remove: [b.dataset.w] });
+      loadCustom();
+    });
+}
+$("customInput").addEventListener("keydown", async (e) => {
+  if (e.key === "Enter" && e.target.value.trim()) {
+    await jpost("/api/wordlist", { add: [e.target.value.trim()] });
+    e.target.value = ""; loadCustom();
+  }
+});
+
+// ---- scan ----
+$("scanBtn").onclick = async () => {
+  setStatus("Transcribing… (first run downloads the model; this can take a while)");
+  $("progressBar").style.width = "30%";
+  $("scanBtn").disabled = true;
+  try {
+    const data = await jpost("/api/scan", { session_id: state.session, fuzzy: $("fuzzy").checked });
+    state.hits = data.hits;
+    $("progressBar").style.width = "100%";
+    setStatus(`Scanned ${data.transcript_word_count} words · found ${data.hits.length} matches.`);
+    showResults();
+  } catch (err) {
+    setStatus("Scan failed: " + err.message);
+  } finally {
+    $("scanBtn").disabled = false;
+  }
+};
+
+// ---- results + waveform ----
+function showResults() {
+  $("resultsPanel").classList.remove("hidden");
+  if (state.ws) state.ws.destroy();
+  const regions = window.RegionsPlugin.create();
+  state.ws = WaveSurfer.create({
+    container: "#waveform", height: 90, waveColor: "#3a4453",
+    progressColor: "#4f8cff", cursorColor: "#e6edf3",
+    peaks: [state.peaks], duration: state.duration, plugins: [regions],
+  });
+  state.ws.load(API + "/api/audio/" + state.session, [state.peaks], state.duration);
+  $("playBtn").onclick = () => state.ws.playPause();
+  state.ws.on("play", () => $("playBtn").textContent = "⏸ Pause");
+  state.ws.on("pause", () => $("playBtn").textContent = "▶ Play");
+  state.regions = regions;
+  state.programmatic = false;
+
+  // Drag on empty waveform to add a censor region whisper missed.
+  regions.enableDragSelection({ color: "rgba(79,140,255,.25)" });
+  regions.on("region-created", (region) => {
+    if (state.programmatic) return;          // ignore our own managed regions
+    region.remove();                          // renderRegions re-adds a managed one
+    state.manualCount = (state.manualCount || 0) + 1;
+    state.hits.push({
+      id: "m_" + state.manualCount,
+      word: "(manual)",
+      matched: null,
+      start: +region.start.toFixed(3),
+      end: +region.end.toFixed(3),
+      confidence: 1.0,
+      context: "manually added region",
+      enabled: true,
+      mode: null,
+      manual: true,
+    });
+    state.hits.sort((a, b) => a.start - b.start);
+    renderHits();
+    setStatus("Added a manual region — set its mode below.");
+  });
+
+  renderHits();
+}
+
+function renderRegions() {
+  if (!state.regions) return;
+  state.programmatic = true;
+  state.regions.clearRegions();
+  state.hits.filter((h) => h.enabled).forEach((h) => {
+    state.regions.addRegion({
+      start: h.start, end: h.end, color: colorOf(modeOf(h)), drag: false, resize: false,
+    });
+  });
+  state.programmatic = false;
+}
+
+function renderHits() {
+  const on = state.hits.filter((h) => h.enabled).length;
+  $("hitSummary").textContent = `${on} of ${state.hits.length} enabled`;
+  $("hitRows").innerHTML = state.hits.map((h, i) => `
+    <tr class="${h.enabled ? "" : "disabled"}" data-i="${i}">
+      <td><div class="switch ${h.enabled ? "on" : ""}" data-act="toggle"></div></td>
+      <td class="ts">${fmt(h.start)}</td>
+      <td class="word">${h.manual ? "✎ " : ""}${h.word}</td>
+      <td class="ctx">…${h.context}…</td>
+      <td>
+        <select data-act="mode">
+          <option value="">default</option>
+          <option value="bleep" ${h.mode === "bleep" ? "selected" : ""}>bleep</option>
+          <option value="backmask" ${h.mode === "backmask" ? "selected" : ""}>backmask</option>
+        </select>
+      </td>
+      <td><button class="secondary" data-act="preview">▶</button>
+          <button class="secondary" data-act="seek">⤳</button>
+          ${h.manual ? '<button class="secondary" data-act="delete">🗑</button>' : ""}</td>
+    </tr>`).join("");
+
+  $("hitRows").querySelectorAll("tr").forEach((tr) => {
+    const i = +tr.dataset.i, h = state.hits[i];
+    tr.querySelector('[data-act="toggle"]').onclick = () => {
+      h.enabled = !h.enabled; renderHits(); renderRegions();
+    };
+    tr.querySelector('[data-act="mode"]').onchange = (e) => {
+      h.mode = e.target.value || null; renderRegions();
+    };
+    tr.querySelector('[data-act="preview"]').onclick = () => previewHit(h);
+    tr.querySelector('[data-act="seek"]').onclick = () => {
+      state.ws.setTime(h.start); state.ws.play();
+    };
+    const del = tr.querySelector('[data-act="delete"]');
+    if (del) del.onclick = () => {
+      state.hits = state.hits.filter((x) => x.id !== h.id);
+      renderHits();
+    };
+  });
+  renderRegions();
+}
+
+async function previewHit(h) {
+  const r = await fetch(API + "/api/preview", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session_id: state.session, hit: h, default_mode: $("defaultMode").value }),
+  });
+  const blob = await r.blob();
+  new Audio(URL.createObjectURL(blob)).play();
+}
+
+$("defaultMode").onchange = () => renderRegions();
+
+// ---- export ----
+$("exportBtn").onclick = async () => {
+  $("exportBtn").disabled = true; setStatus("Rendering export…");
+  try {
+    const r = await fetch(API + "/api/export", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        session_id: state.session, hits: state.hits,
+        default_mode: $("defaultMode").value, bitrate: $("bitrate").value,
+      }),
+    });
+    if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
+    const blob = await r.blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = ($("fileName").textContent || "song").replace(/\.[^.]+$/, "") + "_scrubbed.mp3";
+    a.click();
+    setStatus("Exported ✓");
+  } catch (err) {
+    setStatus("Export failed: " + err.message);
+  } finally {
+    $("exportBtn").disabled = false;
+  }
+};
+
+function setStatus(msg) { $("status").textContent = msg; }
+</script>
+</body>
+</html>

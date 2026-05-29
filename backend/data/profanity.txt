@@ -1,0 +1,40 @@
+# Built-in explicit word list for Song Scrubber.
+# One word per line. Lines starting with # and blank lines are ignored.
+# Matching is case-insensitive and ignores surrounding punctuation.
+# The matcher also catches simple variants (plurals / common suffixes).
+fuck
+fucks
+fucked
+fucking
+fucker
+motherfucker
+shit
+shits
+shitty
+bitch
+bitches
+ass
+asshole
+bastard
+damn
+goddamn
+hell
+piss
+pissed
+dick
+cock
+pussy
+cunt
+slut
+whore
+nigga
+nigger
+faggot
+fag
+retard
+crap
+bullshit
+prick
+twat
+wank
+bollocks
