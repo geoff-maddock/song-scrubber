@@ -1,9 +1,28 @@
+# Python
 __pycache__/
 *.pyc
+*.pyo
 .venv/
 venv/
+.pytest_cache/
+
+# Runtime data / sessions
 tmp/
+
+# Media (audio in/out — keep the bundled wordlist text files)
 *.mp3
 *.wav
+*.m4a
+*.flac
+*.ogg
 !backend/data/*.txt
+
+# Env / secrets
+.env
+.env.*
+
+# Editors / OS
+.vscode/
+.idea/
 .DS_Store
+Thumbs.db
