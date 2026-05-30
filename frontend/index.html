@@ -56,12 +56,30 @@
   #status { font-size: 13px; color: var(--muted); min-height: 18px; }
   .bar { height: 6px; background: var(--panel2); border-radius: 99px; overflow: hidden; }
   .bar > div { height: 100%; background: var(--accent); width: 0; transition: .2s; }
+  /* Indeterminate "still working" sweep when progress can't be measured. */
+  .bar.loading > div { width: 40%; transition: none;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent);
+    animation: indeterminate 1.15s ease-in-out infinite; }
+  @keyframes indeterminate {
+    0% { transform: translateX(-100%); } 100% { transform: translateX(250%); }
+  }
   .tag { font-size: 12px; color: var(--muted); }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; }
   .chip { background: var(--panel2); border: 1px solid var(--line); border-radius: 99px;
     padding: 3px 10px; font-size: 12px; display: flex; align-items: center; gap: 6px; }
   .chip button { background: none; border: none; color: var(--danger); padding: 0;
     font-size: 14px; line-height: 1; }
+  .seleditor { display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    background: var(--panel2); border: 1px solid var(--line); border-radius: 8px;
+    padding: 10px 12px; margin: 8px 0; }
+  .seleditor .nudge { font-size: 13px; color: var(--muted); display: flex;
+    align-items: center; gap: 4px; }
+  .seleditor strong { font-size: 14px; }
+  button.mini { padding: 4px 9px; }
+  button.danger { color: var(--danger); border: 1px solid rgba(255,93,93,.4);
+    background: var(--panel); }
+  tr.selected { background: rgba(79,140,255,.12); }
+  input[type=range] { accent-color: var(--accent); }
 </style>
 <script src="https://unpkg.com/wavesurfer.js@7"></script>
 <script type="module">
@@ -73,6 +91,9 @@ window.RegionsPlugin = RegionsPlugin;
 <header>
   <h1>🎵 Song Scrubber</h1>
   <span class="sub">drop a song · detect explicit words · bleep or backmask · export</span>
+  <div class="spacer"></div>
+  <button class="secondary hidden" id="newSongBtn">⬆️ Load new song</button>
+  <button class="danger hidden" id="closeSongBtn">✕ Close song</button>
 </header>
 <main>
   <!-- Upload -->
@@ -97,6 +118,12 @@ window.RegionsPlugin = RegionsPlugin;
         </select>
       </label>
       <label class="field"><input type="checkbox" id="fuzzy" /> Fuzzy match</label>
+      <label class="field">Accuracy
+        <select id="model">
+          <option value="small" selected>Fast (small)</option>
+          <option value="medium">Accurate (medium · slower)</option>
+        </select>
+      </label>
       <button id="scanBtn">Scan for words</button>
     </div>
     <div style="margin-top:14px">
@@ -107,17 +134,50 @@ window.RegionsPlugin = RegionsPlugin;
       </div>
     </div>
     <div style="margin-top:14px">
-      <div class="bar"><div id="progressBar"></div></div>
+      <div class="bar" id="progressWrap"><div id="progressBar"></div></div>
       <div id="status"></div>
     </div>
   </div>
 
   <!-- Results -->
   <div class="panel hidden" id="resultsPanel">
-    <div id="waveform"></div>
-    <div class="tag" style="margin:4px 0 8px">💡 Tip: drag across an empty part of the waveform to add a censor region whisper missed.</div>
-    <div class="row" style="margin:10px 0">
+    <!-- transport + zoom -->
+    <div class="row" style="margin-bottom:10px">
       <button class="secondary" id="playBtn">▶ Play</button>
+      <span class="ts" id="timeDisplay">0:00.0 / 0:00.0</span>
+      <div class="spacer"></div>
+      <label class="field">Zoom
+        <input type="range" id="zoom" min="1" max="200" value="1" style="width:130px" />
+      </label>
+      <button class="secondary" id="fitBtn">Fit whole song</button>
+    </div>
+
+    <div id="waveform"></div>
+
+    <div class="row" style="margin:8px 0">
+      <button id="markBtn">✛ Mark a word here</button>
+      <span class="tag">Tip: click the waveform to move the playhead. Drag a box's edges to resize it.</span>
+    </div>
+
+    <!-- selected-word editor (shown when a box is selected) -->
+    <div id="selEditor" class="seleditor hidden">
+      <strong id="selWord">Word</strong>
+      <span class="ts" id="selRange"></span>
+      <span class="nudge">start
+        <button class="secondary mini" data-act="start-">◀</button>
+        <button class="secondary mini" data-act="start+">▶</button>
+      </span>
+      <span class="nudge">end
+        <button class="secondary mini" data-act="end-">◀</button>
+        <button class="secondary mini" data-act="end+">▶</button>
+      </span>
+      <button class="secondary" id="hearWord">▶ Hear word</button>
+      <button id="hearFix">▶ Hear the fix</button>
+      <div class="spacer"></div>
+      <button class="danger" id="selDelete">Delete</button>
+    </div>
+
+    <div class="row" style="margin:10px 0">
       <span class="tag" id="hitSummary"></span>
       <div class="spacer"></div>
       <label class="field">Export bitrate
@@ -169,6 +229,30 @@ drop.addEventListener("drop", (ev) => { ev.preventDefault();
   if (ev.dataTransfer.files[0]) handleFile(ev.dataTransfer.files[0]); });
 $("file").onchange = (e) => e.target.files[0] && handleFile(e.target.files[0]);
 
+// Unload the current song and return to the upload screen. Returns false if
+// the user cancels the "lose unsaved edits" prompt.
+function closeSong() {
+  if (state.hits.length && !confirm("Close this song? Any unsaved edits will be lost.")) return false;
+  if (state.ws) { try { state.ws.destroy(); } catch (_) {} }
+  if (state.previewAudio) {
+    try { state.previewAudio.pause(); URL.revokeObjectURL(state.previewAudio.src); } catch (_) {}
+  }
+  state = { session: null, hits: [], peaks: [], duration: 0, ws: null };
+  $("file").value = "";
+  $("hitRows").innerHTML = "";
+  $("progressBar").style.width = "0";
+  $("selEditor").classList.add("hidden");
+  $("resultsPanel").classList.add("hidden");
+  $("settingsPanel").classList.add("hidden");
+  $("newSongBtn").classList.add("hidden");
+  $("closeSongBtn").classList.add("hidden");
+  $("uploadPanel").classList.remove("hidden");
+  setStatus("");
+  return true;
+}
+$("closeSongBtn").onclick = () => closeSong();
+$("newSongBtn").onclick = () => { if (closeSong()) $("file").click(); };
+
 async function handleFile(file) {
   setStatus(`Uploading ${file.name}…`);
   const fd = new FormData(); fd.append("file", file);
@@ -181,7 +265,11 @@ async function handleFile(file) {
   $("fileMeta").textContent = `· ${fmt(data.duration)}`;
   $("settingsPanel").classList.remove("hidden");
   $("uploadPanel").classList.add("hidden");
-  setStatus("Ready. Adjust settings, then scan.");
+  $("newSongBtn").classList.remove("hidden");
+  $("closeSongBtn").classList.remove("hidden");
+  state.hits = [];
+  showWaveform();
+  setStatus("Loaded — press ▶ to listen, or scan for explicit words.");
   await loadCustom();
 }
 
@@ -208,17 +296,42 @@ $("customInput").addEventListener("keydown", async (e) => {
 });
 
 // ---- scan ----
+// Transcription is a single blocking request with no measurable progress, so
+// show an indeterminate sweep plus a live elapsed-time counter.
+let scanTimer = null;
+function startScanProgress() {
+  $("progressWrap").classList.add("loading");
+  $("progressBar").style.width = "40%";
+  const eta = $("model").value === "medium" ? "~4–6 min" : "~1–2 min";
+  const t0 = Date.now();
+  const tick = () => {
+    const s = Math.floor((Date.now() - t0) / 1000);
+    setStatus(`Transcribing the whole song — ${s}s elapsed (usually ${eta})`);
+  };
+  tick();
+  scanTimer = setInterval(tick, 1000);
+}
+function stopScanProgress() {
+  if (scanTimer) { clearInterval(scanTimer); scanTimer = null; }
+  $("progressWrap").classList.remove("loading");
+}
 $("scanBtn").onclick = async () => {
-  setStatus("Transcribing… (first run downloads the model; this can take a while)");
-  $("progressBar").style.width = "30%";
   $("scanBtn").disabled = true;
+  startScanProgress();
   try {
-    const data = await jpost("/api/scan", { session_id: state.session, fuzzy: $("fuzzy").checked });
-    state.hits = data.hits;
+    const data = await jpost("/api/scan", {
+      session_id: state.session, fuzzy: $("fuzzy").checked, model: $("model").value,
+    });
+    // Keep any regions the user added by hand before scanning.
+    const manual = state.hits.filter((h) => h.manual);
+    state.hits = [...data.hits, ...manual].sort((a, b) => a.start - b.start);
+    stopScanProgress();
     $("progressBar").style.width = "100%";
     setStatus(`Scanned ${data.transcript_word_count} words · found ${data.hits.length} matches.`);
-    showResults();
+    renderHits();
   } catch (err) {
+    stopScanProgress();
+    $("progressBar").style.width = "0";
     setStatus("Scan failed: " + err.message);
   } finally {
     $("scanBtn").disabled = false;
@@ -226,65 +339,170 @@ $("scanBtn").onclick = async () => {
 };
 
 // ---- results + waveform ----
-function showResults() {
+function showWaveform() {
   $("resultsPanel").classList.remove("hidden");
   if (state.ws) state.ws.destroy();
   const regions = window.RegionsPlugin.create();
+  // Pass the audio URL into create() alongside the precomputed peaks: this is
+  // the supported "pre-decoded" pattern and wires up the media element for
+  // playback. (A separate .load() with peaks renders the wave but leaves the
+  // big Play button silent.)
   state.ws = WaveSurfer.create({
     container: "#waveform", height: 90, waveColor: "#3a4453",
     progressColor: "#4f8cff", cursorColor: "#e6edf3",
+    url: API + "/api/audio/" + state.session,
     peaks: [state.peaks], duration: state.duration, plugins: [regions],
   });
-  state.ws.load(API + "/api/audio/" + state.session, [state.peaks], state.duration);
-  $("playBtn").onclick = () => state.ws.playPause();
+  $("playBtn").onclick = async () => {
+    try { await state.ws.playPause(); }
+    catch (err) { setStatus("Playback blocked by the browser: " + err.message); }
+  };
   state.ws.on("play", () => $("playBtn").textContent = "⏸ Pause");
   state.ws.on("pause", () => $("playBtn").textContent = "▶ Play");
+  state.ws.on("error", (err) => setStatus("Could not load audio for playback: " + err));
   state.regions = regions;
   state.programmatic = false;
 
   // Drag on empty waveform to add a censor region whisper missed.
   regions.enableDragSelection({ color: "rgba(79,140,255,.25)" });
+  // Tag each region the instant it's created (synchronous, fires before the
+  // plugin's async "region-created"). Regions we add in renderRegions are
+  // marked managed; only genuinely user-dragged ones become manual hits.
+  regions.on("region-initialized", (region) => { region._managed = state.programmatic; });
   regions.on("region-created", (region) => {
-    if (state.programmatic) return;          // ignore our own managed regions
+    if (region._managed) return;             // ignore our own managed regions
     region.remove();                          // renderRegions re-adds a managed one
-    state.manualCount = (state.manualCount || 0) + 1;
+    const id = "m_" + (state.manualCount = (state.manualCount || 0) + 1);
     state.hits.push({
-      id: "m_" + state.manualCount,
-      word: "(manual)",
-      matched: null,
-      start: +region.start.toFixed(3),
-      end: +region.end.toFixed(3),
-      confidence: 1.0,
-      context: "manually added region",
-      enabled: true,
-      mode: null,
-      manual: true,
+      id, word: "(manual)", matched: null,
+      start: +region.start.toFixed(3), end: +region.end.toFixed(3),
+      confidence: 1.0, context: "manually added region",
+      enabled: true, mode: null, manual: true,
     });
     state.hits.sort((a, b) => a.start - b.start);
     renderHits();
-    setStatus("Added a manual region — set its mode below.");
+    selectHit(id);
+    setStatus("Added a region — drag its edges, nudge, or hear the fix.");
   });
 
+  // Click a box to select it for editing (don't also seek the playhead).
+  regions.on("region-clicked", (region, e) => {
+    e.stopPropagation();
+    if (region.id) selectHit(region.id);
+  });
+  // Live-sync edge drags back to the hit; refresh the table + editor only
+  // (rebuilding regions mid-drag would yank the box out from under the cursor).
+  regions.on("region-updated", (region) => {
+    const h = state.hits.find((x) => x.id === region.id);
+    if (!h) return;
+    h.start = +region.start.toFixed(3);
+    h.end = +region.end.toFixed(3);
+    renderTable();
+    updateEditor();
+  });
+
+  // Transport: keep the time readout current.
+  const showTime = () =>
+    $("timeDisplay").textContent =
+      `${fmt(state.ws.getCurrentTime())} / ${fmt(state.ws.getDuration() || state.duration)}`;
+  state.ws.on("timeupdate", showTime);
+  state.ws.on("ready", showTime);
+  showTime();
+
+  // Zoom slider + fit.
+  $("zoom").oninput = (e) => { try { state.ws.zoom(+e.target.value); } catch (_) {} };
+  $("fitBtn").onclick = () => { $("zoom").value = 1; try { state.ws.zoom(1); } catch (_) {} };
+
+  // Mark a word at the current playhead (a ~0.5s box you can then resize).
+  $("markBtn").onclick = () => {
+    const t = state.ws.getCurrentTime();
+    const id = "m_" + (state.manualCount = (state.manualCount || 0) + 1);
+    state.hits.push({
+      id, word: "(manual)", matched: null,
+      start: +t.toFixed(3), end: +Math.min(state.duration, t + 0.5).toFixed(3),
+      confidence: 1.0, context: "manually added region",
+      enabled: true, mode: null, manual: true,
+    });
+    state.hits.sort((a, b) => a.start - b.start);
+    renderHits();
+    selectHit(id);
+    setStatus("Marked a word — drag its edges, nudge, or hear the fix.");
+  };
+
+  // Selected-word editor buttons.
+  const NUDGE = 0.05;
+  $("selEditor").querySelectorAll("[data-act]").forEach((b) => {
+    b.onclick = () => {
+      const h = selectedHit(); if (!h) return;
+      const act = b.dataset.act;
+      if (act === "start-") h.start = Math.max(0, +(h.start - NUDGE).toFixed(3));
+      if (act === "start+") h.start = Math.min(h.end - 0.05, +(h.start + NUDGE).toFixed(3));
+      if (act === "end-") h.end = Math.max(h.start + 0.05, +(h.end - NUDGE).toFixed(3));
+      if (act === "end+") h.end = Math.min(state.duration, +(h.end + NUDGE).toFixed(3));
+      renderHits(); updateEditor();
+    };
+  });
+  $("hearWord").onclick = () => {           // original audio for this box
+    const r = state.regionById && state.regionById[state.selected];
+    if (r) r.play(true); else { const h = selectedHit(); if (h) { state.ws.setTime(h.start); state.ws.play(); } }
+  };
+  $("hearFix").onclick = () => { const h = selectedHit(); if (h) previewHit(h); };
+  $("selDelete").onclick = () => {
+    const h = selectedHit(); if (!h) return;
+    state.hits = state.hits.filter((x) => x.id !== h.id);
+    state.selected = null;
+    renderHits(); updateEditor();
+  };
+
   renderHits();
+}
+
+const selectedHit = () => state.hits.find((x) => x.id === state.selected);
+
+function selectHit(id) {
+  state.selected = id;
+  renderTable();      // highlight the row
+  renderRegions();    // highlight the box
+  updateEditor();
+}
+
+function updateEditor() {
+  const h = selectedHit();
+  if (!h) { $("selEditor").classList.add("hidden"); return; }
+  $("selEditor").classList.remove("hidden");
+  $("selWord").textContent = (h.manual ? "✎ " : "") + h.word;
+  $("selRange").textContent = `${fmt(h.start)} → ${fmt(h.end)} (${(h.end - h.start).toFixed(2)}s)`;
 }
 
 function renderRegions() {
   if (!state.regions) return;
   state.programmatic = true;
   state.regions.clearRegions();
+  state.regionById = {};
   state.hits.filter((h) => h.enabled).forEach((h) => {
-    state.regions.addRegion({
-      start: h.start, end: h.end, color: colorOf(modeOf(h)), drag: false, resize: false,
+    const region = state.regions.addRegion({
+      id: h.id, start: h.start, end: h.end,
+      color: h.id === state.selected ? "rgba(79,140,255,.45)" : colorOf(modeOf(h)),
+      content: h.id === state.selected ? h.word : undefined,
+      drag: false, resize: true,   // drag edges to resize, like the screenshot
     });
+    state.regionById[h.id] = region;
   });
   state.programmatic = false;
 }
 
+// Full refresh: table rows + waveform boxes. Use renderTable() alone when a
+// live region drag is in progress (rebuilding boxes would interrupt the drag).
 function renderHits() {
+  renderTable();
+  renderRegions();
+}
+
+function renderTable() {
   const on = state.hits.filter((h) => h.enabled).length;
   $("hitSummary").textContent = `${on} of ${state.hits.length} enabled`;
   $("hitRows").innerHTML = state.hits.map((h, i) => `
-    <tr class="${h.enabled ? "" : "disabled"}" data-i="${i}">
+    <tr class="${h.enabled ? "" : "disabled"} ${h.id === state.selected ? "selected" : ""}" data-i="${i}">
       <td><div class="switch ${h.enabled ? "on" : ""}" data-act="toggle"></div></td>
       <td class="ts">${fmt(h.start)}</td>
       <td class="word">${h.manual ? "✎ " : ""}${h.word}</td>
@@ -303,8 +521,9 @@ function renderHits() {
 
   $("hitRows").querySelectorAll("tr").forEach((tr) => {
     const i = +tr.dataset.i, h = state.hits[i];
+    tr.onclick = (e) => { if (!e.target.closest("[data-act]")) selectHit(h.id); };
     tr.querySelector('[data-act="toggle"]').onclick = () => {
-      h.enabled = !h.enabled; renderHits(); renderRegions();
+      h.enabled = !h.enabled; renderHits();
     };
     tr.querySelector('[data-act="mode"]').onchange = (e) => {
       h.mode = e.target.value || null; renderRegions();
@@ -316,19 +535,35 @@ function renderHits() {
     const del = tr.querySelector('[data-act="delete"]');
     if (del) del.onclick = () => {
       state.hits = state.hits.filter((x) => x.id !== h.id);
+      if (state.selected === h.id) { state.selected = null; updateEditor(); }
       renderHits();
     };
   });
-  renderRegions();
 }
 
 async function previewHit(h) {
-  const r = await fetch(API + "/api/preview", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ session_id: state.session, hit: h, default_mode: $("defaultMode").value }),
-  });
-  const blob = await r.blob();
-  new Audio(URL.createObjectURL(blob)).play();
+  setStatus("Rendering preview…");
+  try {
+    const r = await fetch(API + "/api/preview", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: state.session, hit: h, default_mode: $("defaultMode").value }),
+    });
+    if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
+    const blob = await r.blob();
+    // Reuse a single retained <audio> element so playback isn't garbage-
+    // collected mid-clip and so a new preview stops the previous one.
+    if (state.previewAudio) {
+      state.previewAudio.pause();
+      URL.revokeObjectURL(state.previewAudio.src);
+    } else {
+      state.previewAudio = new Audio();
+    }
+    state.previewAudio.src = URL.createObjectURL(blob);
+    await state.previewAudio.play();
+    setStatus("Playing preview…");
+  } catch (err) {
+    setStatus("Preview failed: " + err.message);
+  }
 }
 
 $("defaultMode").onchange = () => renderRegions();

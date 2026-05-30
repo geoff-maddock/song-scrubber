@@ -41,10 +41,12 @@ def _replace_segment(
     cf = max(cf, 0)
     head = audio[:start_ms]
     tail = audio[end_ms:]
-    if cf > 0:
-        out = head.append(replacement, crossfade=cf).append(tail, crossfade=cf)
-    else:
-        out = head + replacement + tail
+    # A crossfade can't exceed either piece being joined; clamp per side so a
+    # hit at the very start/end (empty head or tail) just concatenates instead
+    # of raising "Crossfade is longer than the original AudioSegment".
+    cf_head = min(cf, len(head))
+    cf_tail = min(cf, len(tail))
+    out = head.append(replacement, crossfade=cf_head).append(tail, crossfade=cf_tail)
     return out
 
 

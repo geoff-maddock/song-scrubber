@@ -9,6 +9,9 @@ venv/
 # Runtime data / sessions
 tmp/
 
+# Whisper models (downloaded on first scan; large, kept local not in git)
+models/
+
 # Media (audio in/out — keep the bundled wordlist text files)
 *.mp3
 *.wav

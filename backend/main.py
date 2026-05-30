@@ -24,6 +24,7 @@ class ScanRequest(BaseModel):
     session_id: str
     extra_words: list[str] = []
     fuzzy: bool = False
+    model: str | None = None
 
 
 class WordlistUpdate(BaseModel):
@@ -69,12 +70,24 @@ def scan(req: ScanRequest):
     if not sess:
         raise HTTPException(404, "Session not found.")
 
+    model_name = req.model or config.WHISPER_MODEL
+    if model_name not in config.WHISPER_MODELS:
+        raise HTTPException(400, f"Unknown model {model_name!r}.")
+
     meta = sess.load_meta() or {}
-    # Cache the transcript: only transcribe once per session.
-    if "words" not in meta:
+    # Cache the transcript per (params version, model). Re-transcribe when either
+    # changes — e.g. the user switches to a more accurate model, or old truncated
+    # transcripts predate the current params.
+    stale = (
+        meta.get("transcript_version") != transcribe.PARAMS_VERSION
+        or meta.get("model") != model_name
+    )
+    if stale:
         audio.to_wav(str(sess.source_path), str(sess.wav_path))
-        result = transcribe.transcribe(str(sess.wav_path))
+        result = transcribe.transcribe(str(sess.wav_path), model_name=model_name)
         meta.update(result)
+        meta["transcript_version"] = transcribe.PARAMS_VERSION
+        meta["model"] = model_name
         sess.save_meta(meta)
 
     hits = wordlist.match_words(meta["words"], extra=req.extra_words, fuzzy=req.fuzzy)
@@ -82,6 +95,7 @@ def scan(req: ScanRequest):
         "language": meta.get("language"),
         "duration": meta.get("duration"),
         "transcript_word_count": len(meta.get("words", [])),
+        "model": model_name,
         "hits": hits,
     }
 

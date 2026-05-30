@@ -6,6 +6,9 @@ from functools import lru_cache
 
 import config
 
+# Bump when transcription parameters change so cached transcripts re-run.
+PARAMS_VERSION = 2
+
 
 @dataclass
 class Word:
@@ -18,29 +21,46 @@ class Word:
         return asdict(self)
 
 
-@lru_cache(maxsize=1)
-def _load_model():
-    """Load (and cache) the faster-whisper model once per process."""
+@lru_cache(maxsize=3)
+def _load_model(model_name: str):
+    """Load (and cache) a faster-whisper model, one instance per size.
+
+    Models are stored in the project's `models/` dir (config.MODELS_DIR) rather
+    than the user's ~/.cache. Once a model is present we load it offline so no
+    network check or re-download happens on later runs.
+    """
     from faster_whisper import WhisperModel
 
-    return WhisperModel(
-        config.WHISPER_MODEL,
+    kwargs = dict(
         device=config.WHISPER_DEVICE,
         compute_type=config.WHISPER_COMPUTE_TYPE,
+        download_root=str(config.MODELS_DIR),
     )
+    # Standard sizes map to a "Systran/faster-whisper-<size>" HF repo, cached as
+    # this directory. If it's already there, skip the network entirely.
+    cached = config.MODELS_DIR / f"models--Systran--faster-whisper-{model_name}"
+    if cached.exists():
+        kwargs["local_files_only"] = True
+
+    return WhisperModel(model_name, **kwargs)
 
 
-def transcribe(audio_path: str, progress=None) -> dict:
+def transcribe(audio_path: str, model_name: str | None = None, progress=None) -> dict:
     """Transcribe a (WAV/MP3) file and return words with timestamps.
 
     Returns: {"language": str, "duration": float, "words": [Word.to_dict, ...]}
+    `model_name` selects the faster-whisper size (defaults to config.WHISPER_MODEL).
     `progress`, if given, is called with a 0..1 float as segments complete.
     """
-    model = _load_model()
+    model = _load_model(model_name or config.WHISPER_MODEL)
     segments, info = model.transcribe(
         audio_path,
         word_timestamps=True,
-        vad_filter=True,  # skip long instrumental/silent stretches
+        vad_filter=config.WHISPER_VAD_FILTER,
+        # Songs repeat lyrics heavily; not conditioning on previous text keeps
+        # the decoder from collapsing into a repetition loop and dropping the
+        # later sections of the track.
+        condition_on_previous_text=False,
     )
 
     words: list[dict] = []
