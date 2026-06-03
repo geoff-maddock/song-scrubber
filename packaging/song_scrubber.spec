@@ -59,6 +59,18 @@ hiddenimports += [
     "anyio._backends._asyncio",
 ]
 
+# setuptools' pkg_resources (pulled in transitively, then loaded by PyInstaller's
+# pyi_rth_pkgres hook) imports jaraco.text -> jaraco.context -> backports.tarfile
+# on newer setuptools. `backports` is a namespace package PyInstaller misses, so
+# the frozen app crashes at startup with "No module named 'backports'". Bundle
+# the whole chain. (Reproduces only with newer setuptools, e.g. on CI runners.)
+hiddenimports += ["backports", "backports.tarfile"]
+for _pkg in ("jaraco", "backports", "pkg_resources"):
+    try:
+        hiddenimports += collect_submodules(_pkg)
+    except Exception:
+        pass
+
 a = Analysis(
     [os.path.join(ROOT, "sidecar.py")],
     pathex=[ROOT],

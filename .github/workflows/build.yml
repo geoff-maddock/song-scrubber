@@ -5,6 +5,9 @@ name: build-desktop
 on:
   workflow_dispatch:
   push:
+    # While iterating the desktop build on this branch, every push runs the
+    # matrix. Remove the branches entry before merging to main (keep tags).
+    branches: ["electrion-convert"]
     tags: ["v*"]
 
 jobs:
