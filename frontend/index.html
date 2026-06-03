@@ -2,6 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
+<!-- Local-only: no remote scripts/styles. Allows inline app scripts/styles,
+     same-origin API/audio, and blob: media (preview clips). -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Song Scrubber</title>
 <style>
@@ -81,9 +84,9 @@
   tr.selected { background: rgba(79,140,255,.12); }
   input[type=range] { accent-color: var(--accent); }
 </style>
-<script src="https://unpkg.com/wavesurfer.js@7"></script>
+<script src="./vendor/wavesurfer.umd.js"></script>
 <script type="module">
-import RegionsPlugin from "https://unpkg.com/wavesurfer.js@7/dist/plugins/regions.esm.js";
+import RegionsPlugin from "./vendor/regions.esm.js";
 window.RegionsPlugin = RegionsPlugin;
 </script>
 </head>
@@ -92,6 +95,7 @@ window.RegionsPlugin = RegionsPlugin;
   <h1>🎵 Song Scrubber</h1>
   <span class="sub">drop a song · detect explicit words · bleep or backmask · export</span>
   <div class="spacer"></div>
+  <button class="secondary" id="logsBtn" title="View / save the debug log">🐞 Logs</button>
   <button class="secondary hidden" id="newSongBtn">⬆️ Load new song</button>
   <button class="danger hidden" id="closeSongBtn">✕ Close song</button>
 </header>
@@ -214,8 +218,31 @@ async function jpost(path, body) {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
-  return r.json();
+  // Read as text first so a non-JSON error (e.g. a plain "Internal Server
+  // Error") surfaces a readable message instead of a JSON-parse error.
+  const text = await r.text();
+  if (!r.ok) {
+    let detail = text;
+    try { detail = JSON.parse(text).detail || text; } catch (_) {}
+    throw new Error((detail || r.statusText).slice(0, 400));
+  }
+  return text ? JSON.parse(text) : {};
+}
+
+// Fetch the backend log tail and show it (in the desktop app, save a copy too).
+async function showLogs() {
+  try {
+    const t = await (await fetch(API + "/api/logs?lines=400")).text();
+    if (window.ss && window.ss.saveExport) {
+      const blob = new TextEncoder().encode(t);
+      const saved = await window.ss.saveExport("song-scrubber-log.txt", blob.buffer);
+      setStatus(saved.canceled ? "Log not saved." : "Log saved ✓ " + saved.path);
+    } else {
+      const w = window.open("", "_blank");
+      if (w) { w.document.write("<pre>" + t.replace(/[&<>]/g, (c) =>
+        ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c])) + "</pre>"); }
+    }
+  } catch (err) { setStatus("Could not load logs: " + err.message); }
 }
 
 // ---- upload ----
@@ -252,6 +279,7 @@ function closeSong() {
 }
 $("closeSongBtn").onclick = () => closeSong();
 $("newSongBtn").onclick = () => { if (closeSong()) $("file").click(); };
+$("logsBtn").onclick = showLogs;
 
 async function handleFile(file) {
   setStatus(`Uploading ${file.name}…`);
@@ -581,11 +609,19 @@ $("exportBtn").onclick = async () => {
     });
     if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
     const blob = await r.blob();
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = ($("fileName").textContent || "song").replace(/\.[^.]+$/, "") + "_scrubbed.mp3";
-    a.click();
-    setStatus("Exported ✓");
+    const name = ($("fileName").textContent || "song").replace(/\.[^.]+$/, "") + "_scrubbed.mp3";
+    if (window.ss && window.ss.saveExport) {
+      // Desktop: native Save dialog so the user chooses where it lands.
+      const saved = await window.ss.saveExport(name, await blob.arrayBuffer());
+      setStatus(saved.canceled ? "Export canceled." : "Saved ✓ " + saved.path);
+    } else {
+      // Web: browser download.
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = name;
+      a.click();
+      setStatus("Exported ✓");
+    }
   } catch (err) {
     setStatus("Export failed: " + err.message);
   } finally {
