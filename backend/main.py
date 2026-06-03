@@ -46,6 +46,13 @@ class ExportRequest(BaseModel):
 
 
 # --- endpoints -----------------------------------------------------------
+@app.get("/api/health")
+def health():
+    """Fast liveness probe — the Electron supervisor polls this before showing
+    the window. Must stay cheap (no model load)."""
+    return {"status": "ok"}
+
+
 @app.post("/api/upload")
 async def upload(file: UploadFile = File(...)):
     if not file.filename or not file.filename.lower().endswith((".mp3", ".wav", ".m4a", ".flac")):

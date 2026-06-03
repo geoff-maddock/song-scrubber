@@ -12,6 +12,14 @@ tmp/
 # Whisper models (downloaded on first scan; large, kept local not in git)
 models/
 
+# Desktop/Electron build artifacts
+dist/
+build/
+electron/node_modules/
+electron/resources/
+packaging/ffmpeg/
+*.spec.bak
+
 # Media (audio in/out — keep the bundled wordlist text files)
 *.mp3
 *.wav
@@ -29,3 +37,4 @@ models/
 .idea/
 .DS_Store
 Thumbs.db
+electron/release/

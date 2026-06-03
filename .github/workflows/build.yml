@@ -1,0 +1,80 @@
+name: build-desktop
+
+# v1 ships unsigned (plan Phase 7 deferred). Native artifacts can't cross-compile,
+# so each OS/arch builds on its own runner.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build:
+    name: ${{ matrix.os }} (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04   # glibc 2.35 floor; do NOT use ubuntu-latest
+            arch: x64
+            ebargs: "--linux"
+          - os: windows-latest
+            arch: x64
+            ebargs: "--win"
+          - os: macos-13       # Intel
+            arch: x64
+            ebargs: "--mac --x64"
+          - os: macos-14       # Apple Silicon
+            arch: arm64
+            ebargs: "--mac --arm64"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install "pyinstaller==6.11.1" "pyinstaller-hooks-contrib==2024.10"
+
+      - name: Fetch ffmpeg (LGPL, per-OS)
+        run: python packaging/fetch_ffmpeg.py
+
+      - name: Freeze backend (PyInstaller)
+        run: pyinstaller packaging/song_scrubber.spec --distpath dist --workpath build/pyi --noconfirm
+
+      - name: Smoke — native stack (PyAV + ctranslate2)
+        run: python packaging/ci_smoke.py
+
+      - name: Smoke — VAD / onnxruntime path
+        env:
+          SMOKE_VAD: "1"
+        run: python packaging/ci_smoke.py
+
+      - name: Build installer
+        working-directory: electron
+        run: |
+          npm ci
+          npm run vendor
+          npm run stage
+          npx --no-install electron-builder ${{ matrix.ebargs }} -p never
+        env:
+          # Unsigned v1 — make sure electron-builder doesn't try to notarize/sign.
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: song-scrubber-${{ matrix.os }}-${{ matrix.arch }}
+          if-no-files-found: ignore
+          path: |
+            electron/release/*.AppImage
+            electron/release/*.deb
+            electron/release/*.dmg
+            electron/release/*.exe

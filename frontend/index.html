@@ -2,6 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
+<!-- Local-only: no remote scripts/styles. Allows inline app scripts/styles,
+     same-origin API/audio, and blob: media (preview clips). -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Song Scrubber</title>
 <style>
@@ -81,9 +84,9 @@
   tr.selected { background: rgba(79,140,255,.12); }
   input[type=range] { accent-color: var(--accent); }
 </style>
-<script src="https://unpkg.com/wavesurfer.js@7"></script>
+<script src="./vendor/wavesurfer.umd.js"></script>
 <script type="module">
-import RegionsPlugin from "https://unpkg.com/wavesurfer.js@7/dist/plugins/regions.esm.js";
+import RegionsPlugin from "./vendor/regions.esm.js";
 window.RegionsPlugin = RegionsPlugin;
 </script>
 </head>
@@ -581,11 +584,19 @@ $("exportBtn").onclick = async () => {
     });
     if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
     const blob = await r.blob();
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = ($("fileName").textContent || "song").replace(/\.[^.]+$/, "") + "_scrubbed.mp3";
-    a.click();
-    setStatus("Exported ✓");
+    const name = ($("fileName").textContent || "song").replace(/\.[^.]+$/, "") + "_scrubbed.mp3";
+    if (window.ss && window.ss.saveExport) {
+      // Desktop: native Save dialog so the user chooses where it lands.
+      const saved = await window.ss.saveExport(name, await blob.arrayBuffer());
+      setStatus(saved.canceled ? "Export canceled." : "Saved ✓ " + saved.path);
+    } else {
+      // Web: browser download.
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = name;
+      a.click();
+      setStatus("Exported ✓");
+    }
   } catch (err) {
     setStatus("Export failed: " + err.message);
   } finally {
