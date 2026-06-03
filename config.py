@@ -48,8 +48,11 @@ CUSTOM_WORDLIST_FILE = TMP_DIR / "custom_words.json"
 FRONTEND_DIR = RES_ROOT / "frontend"
 WORDLIST_FILE = RES_ROOT / "backend" / "data" / "profanity.txt"
 
+LOG_DIR = DATA_ROOT / "logs"
+
 TMP_DIR.mkdir(parents=True, exist_ok=True)
 MODELS_DIR.mkdir(parents=True, exist_ok=True)
+LOG_DIR.mkdir(parents=True, exist_ok=True)
 
 
 # --- ffmpeg --------------------------------------------------------------

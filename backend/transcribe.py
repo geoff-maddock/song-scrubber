@@ -1,10 +1,13 @@
 """faster-whisper wrapper that returns word-level timestamps."""
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, asdict
 from functools import lru_cache
 
 import config
+
+log = logging.getLogger("song_scrubber.transcribe")
 
 # Bump when transcription parameters change so cached transcripts re-run.
 PARAMS_VERSION = 3
@@ -51,8 +54,15 @@ def _load_model(model_name: str):
     cached = config.MODELS_DIR / f"models--Systran--faster-whisper-{model_name}"
     if cached.exists():
         kwargs["local_files_only"] = True
+        log.info("loading model %r (offline) from %s", model_name, config.MODELS_DIR)
+    else:
+        log.info("model %r not cached — downloading to %s (first run, may take a "
+                 "while)", model_name, config.MODELS_DIR)
 
-    return WhisperModel(model_name, **kwargs)
+    model = WhisperModel(model_name, **kwargs)
+    log.info("model %r ready (device=%s compute=%s)", model_name,
+             config.WHISPER_DEVICE, config.WHISPER_COMPUTE_TYPE)
+    return model
 
 
 def transcribe(audio_path: str, model_name: str | None = None, progress=None) -> dict:
@@ -67,6 +77,7 @@ def transcribe(audio_path: str, model_name: str | None = None, progress=None) ->
     model = _load_model(model_name or config.WHISPER_MODEL)
     samples = decode_audio(audio_path, sampling_rate=SAMPLE_RATE)
     duration = len(samples) / SAMPLE_RATE
+    log.info("transcribing %.1fs audio in %.0fs chunks", duration, CHUNK_SEC)
 
     words: list[dict] = []
     language: str | None = None

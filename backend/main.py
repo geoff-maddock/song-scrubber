@@ -1,14 +1,19 @@
 """Song Scrubber FastAPI backend."""
 from __future__ import annotations
 
+import logging
+
 import config  # noqa: F401  (configures ffmpeg paths on import)
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from backend import audio, sessions, transcribe, wordlist
+from backend import audio, logging_setup, sessions, transcribe, wordlist
+
+logging_setup.setup_logging()
+log = logging.getLogger("song_scrubber")
 
 app = FastAPI(title="Song Scrubber")
 app.add_middleware(
@@ -17,6 +22,17 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(Exception)
+async def _unhandled_exception(request: Request, exc: Exception):
+    """Log the full traceback and return JSON (not Starlette's plain-text 500,
+    which the frontend can't parse) so the real error reaches the UI."""
+    log.exception("Unhandled error on %s %s", request.method, request.url.path)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": f"{type(exc).__name__}: {exc}"},
+    )
 
 
 # --- request models ------------------------------------------------------
@@ -51,6 +67,20 @@ def health():
     """Fast liveness probe — the Electron supervisor polls this before showing
     the window. Must stay cheap (no model load)."""
     return {"status": "ok"}
+
+
+@app.get("/api/logs", response_class=PlainTextResponse)
+def get_logs(lines: int = 300):
+    """Tail of the app log — for in-app debugging. Includes key paths up top."""
+    header = (
+        f"# log file : {logging_setup.LOG_FILE}\n"
+        f"# data dir : {config.DATA_ROOT}\n"
+        f"# models   : {config.MODELS_DIR}\n"
+        f"# ffmpeg   : {config.FFMPEG_PATH}\n"
+        f"# ffprobe  : {config.FFPROBE_PATH}\n"
+        f"# frozen   : {config._FROZEN}\n\n"
+    )
+    return header + logging_setup.tail(lines)
 
 
 @app.post("/api/upload")
@@ -90,12 +120,18 @@ def scan(req: ScanRequest):
         or meta.get("model") != model_name
     )
     if stale:
+        log.info("scan: session=%s model=%s — transcoding to wav", sess.id, model_name)
         audio.to_wav(str(sess.source_path), str(sess.wav_path))
+        log.info("scan: wav ready (%s); loading model + transcribing (first run "
+                 "downloads the model)", sess.wav_path)
         result = transcribe.transcribe(str(sess.wav_path), model_name=model_name)
         meta.update(result)
         meta["transcript_version"] = transcribe.PARAMS_VERSION
         meta["model"] = model_name
         sess.save_meta(meta)
+        log.info("scan: transcribed %d words", len(result.get("words", [])))
+    else:
+        log.info("scan: session=%s — using cached transcript", sess.id)
 
     hits = wordlist.match_words(meta["words"], extra=req.extra_words, fuzzy=req.fuzzy)
     return {

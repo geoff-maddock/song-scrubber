@@ -29,6 +29,24 @@ let backend = null;       // sidecar child process (prod mode)
 let backendPort = null;
 let win = null;
 
+// Append our own + the backend's output to a log file under userData/logs, so
+// problems are debuggable even though the packaged app has no console.
+let logStream = null;
+function logPath() {
+  return path.join(app.getPath('userData'), 'logs', 'electron.log');
+}
+function logLine(s) {
+  const line = `${new Date().toISOString()} ${s}\n`;
+  try {
+    if (!logStream) {
+      fs.mkdirSync(path.dirname(logPath()), { recursive: true });
+      logStream = fs.createWriteStream(logPath(), { flags: 'a' });
+    }
+    logStream.write(line);
+  } catch (_) {}
+  process.stdout.write(line);
+}
+
 function getFreePort() {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
@@ -89,15 +107,18 @@ async function startBackend() {
     SS_PORT: String(port),
     SS_DATA_DIR: app.getPath('userData'),
   });
+  logLine(`[main] spawning backend: ${bin} (port ${port}, data ${env.SS_DATA_DIR})`);
   backend = spawn(bin, [], { env, stdio: ['ignore', 'pipe', 'pipe'] });
-  backend.stdout.on('data', (d) => process.stdout.write('[backend] ' + d));
-  backend.stderr.on('data', (d) => process.stderr.write('[backend] ' + d));
+  backend.stdout.on('data', (d) => logLine('[backend] ' + d.toString().trimEnd()));
+  backend.stderr.on('data', (d) => logLine('[backend] ' + d.toString().trimEnd()));
+  backend.on('error', (err) => logLine(`[main] backend spawn error: ${err.message}`));
   backend.on('exit', (code) => {
     backend = null;
+    logLine(`[main] backend exited (code ${code})`);
     if (!app.isQuitting) {
       dialog.showErrorBox(
         'Song Scrubber',
-        `The audio engine stopped unexpectedly (exit ${code}).\n\nLogs: ${app.getPath('logs')}`
+        `The audio engine stopped unexpectedly (exit ${code}).\n\nLog: ${logPath()}`
       );
       app.quit();
     }

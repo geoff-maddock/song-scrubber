@@ -38,3 +38,6 @@ packaging/ffmpeg/
 .DS_Store
 Thumbs.db
 electron/release/
+
+# Dev logs (DATA_ROOT/logs in dev = repo/logs)
+logs/
