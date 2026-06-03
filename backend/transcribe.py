@@ -52,17 +52,35 @@ def _load_model(model_name: str):
     # Standard sizes map to a "Systran/faster-whisper-<size>" HF repo, cached as
     # this directory. If it's already there, skip the network entirely.
     cached = config.MODELS_DIR / f"models--Systran--faster-whisper-{model_name}"
-    if cached.exists():
+    offline = cached.exists()
+    if offline:
         kwargs["local_files_only"] = True
         log.info("loading model %r (offline) from %s", model_name, config.MODELS_DIR)
     else:
         log.info("model %r not cached — downloading to %s (first run, may take a "
                  "while)", model_name, config.MODELS_DIR)
 
-    model = WhisperModel(model_name, **kwargs)
-    log.info("model %r ready (device=%s compute=%s)", model_name,
-             config.WHISPER_DEVICE, config.WHISPER_COMPUTE_TYPE)
-    return model
+    # Downloads can be slow/throttled (HuggingFace rate-limits anon requests);
+    # retry a few times so a transient hiccup doesn't fail the whole scan.
+    import time
+    attempts = 1 if offline else 4
+    last_err = None
+    for i in range(1, attempts + 1):
+        try:
+            model = WhisperModel(model_name, **kwargs)
+            log.info("model %r ready (device=%s compute=%s)", model_name,
+                     config.WHISPER_DEVICE, config.WHISPER_COMPUTE_TYPE)
+            return model
+        except Exception as e:  # noqa: BLE001
+            last_err = e
+            log.warning("model %r load attempt %d/%d failed: %s",
+                        model_name, i, attempts, e)
+            if i < attempts:
+                time.sleep(5)
+    raise RuntimeError(
+        f"Could not load model {model_name!r} after {attempts} attempt(s). "
+        f"Last error: {last_err}"
+    )
 
 
 def transcribe(audio_path: str, model_name: str | None = None, progress=None) -> dict:

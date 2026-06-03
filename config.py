@@ -115,6 +115,9 @@ WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "small")
 WHISPER_MODELS = ("tiny", "base", "small", "medium", "large-v3")
 WHISPER_DEVICE = os.environ.get("WHISPER_DEVICE", "cpu")
 WHISPER_COMPUTE_TYPE = os.environ.get("WHISPER_COMPUTE_TYPE", "int8")
+# Models download from HuggingFace on first use; give slow/throttled connections
+# more headroom per request so a big first download doesn't time out.
+os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "60")
 # VAD (trained on speech) tends to mark sung vocals over loud music as
 # non-speech and silently drop them — often the back third of a song. Off by
 # default so the whole track is transcribed; scanning is slower but catches

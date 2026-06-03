@@ -25,6 +25,25 @@ import wave
 import requests
 
 
+def prefetch_model(model_name: str, models_dir: str) -> None:
+    """Download the model (with retries) using the dev env's faster_whisper so
+    the frozen binary loads it OFFLINE — decoupling the smoke from HuggingFace
+    download flakiness/throttling, which otherwise stalls past the HTTP timeout."""
+    cached = os.path.join(models_dir, f"models--Systran--faster-whisper-{model_name}")
+    if os.path.isdir(cached):
+        print(f"  model {model_name!r} already cached"); return
+    from faster_whisper import WhisperModel
+    last = None
+    for attempt in range(1, 5):
+        try:
+            print(f"  prefetching model {model_name!r} (attempt {attempt})…", flush=True)
+            WhisperModel(model_name, device="cpu", compute_type="int8", download_root=models_dir)
+            return
+        except Exception as e:  # noqa: BLE001
+            last = e; print(f"    download failed: {e}", flush=True); time.sleep(8)
+    raise RuntimeError(f"model prefetch failed after retries: {last}")
+
+
 def make_tone(path: str, secs: int = 4, sr: int = 16000) -> None:
     with wave.open(path, "w") as w:
         w.setnchannels(1)
@@ -41,7 +60,13 @@ def main() -> int:
                                "song-scrubber-backend" + (".exe" if os.name == "nt" else ""))
     binary = sys.argv[1] if len(sys.argv) > 1 else default_bin
     vad = os.environ.get("SMOKE_VAD", "0")
-    workdir = tempfile.mkdtemp(prefix="ss-ci-")
+    # Reuse a stable data dir across the two smoke runs (VAD off/on) so the model
+    # is fetched once; SS_SMOKE_DATA lets CI share it between steps.
+    workdir = os.environ.get("SS_SMOKE_DATA") or tempfile.mkdtemp(prefix="ss-ci-")
+    models_dir = os.path.join(workdir, "models")
+    os.makedirs(models_dir, exist_ok=True)
+    prefetch_model("tiny", models_dir)
+
     clip = os.path.join(workdir, "tone.wav")
     make_tone(clip)
 

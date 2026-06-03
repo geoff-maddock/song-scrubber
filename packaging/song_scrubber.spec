@@ -64,7 +64,13 @@ hiddenimports += [
 # on newer setuptools. `backports` is a namespace package PyInstaller misses, so
 # the frozen app crashes at startup with "No module named 'backports'". Bundle
 # the whole chain. (Reproduces only with newer setuptools, e.g. on CI runners.)
-hiddenimports += ["backports", "backports.tarfile"]
+import importlib.util as _ilu
+for _m in ("backports", "backports.tarfile"):
+    try:  # find_spec raises (not returns None) for a missing namespace pkg
+        if _ilu.find_spec(_m) is not None:  # only add when actually installed
+            hiddenimports.append(_m)
+    except Exception:
+        pass
 for _pkg in ("jaraco", "backports", "pkg_resources"):
     try:
         hiddenimports += collect_submodules(_pkg)
