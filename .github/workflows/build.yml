@@ -16,7 +16,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       # Shared across the two smoke steps so the model is fetched once.
-      SS_SMOKE_DATA: ${{ runner.temp }}/ss-smoke
+      # Relative to the checkout dir — avoids the runner context (not available
+      # in job-level env, which caused a 0-job startup failure).
+      SS_SMOKE_DATA: ss-smoke-data
     strategy:
       fail-fast: false
       matrix:
